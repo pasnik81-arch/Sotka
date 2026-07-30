@@ -397,6 +397,65 @@ main#content {
 .custom-add-row input[type="text"] { flex: 2; }
 .custom-add-row input[type="number"] { flex: 1; }
 
+.custom-add-row-wrap {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.custom-add-row-wrap select {
+  width: 100%;
+  padding: 11px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text);
+  font-size: 15px;
+}
+.custom-add-row-wrap input[type="text"] {
+  width: 100%;
+  padding: 11px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text);
+  font-size: 15px;
+}
+
+.cycles-sub-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  margin: -4px 0 10px;
+  padding-left: 2px;
+}
+.cycles-sub-row label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.cycles-sub-row input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+}
+.own-cycles-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.own-cycles-field input[type="number"] {
+  width: 56px;
+  text-align: center;
+  padding: 6px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text);
+}
+
 hr.sep {
   border: none;
   border-top: 1px solid var(--border);
@@ -449,6 +508,116 @@ hr.sep {
 
 @media (max-width: 380px) {
   .calendar-grid { grid-template-columns: repeat(8, 1fr); }
+}
+
+.cal-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.cal-nav button {
+  background: var(--surface-alt);
+  border: none;
+  border-radius: 8px;
+  padding: 8px 14px;
+  font-weight: 700;
+  font-size: 14px;
+  color: var(--text);
+  cursor: pointer;
+}
+.cal-month-label {
+  font-weight: 700;
+  font-size: 15px;
+}
+
+.month-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
+}
+.month-weekday {
+  text-align: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+  padding-bottom: 4px;
+}
+.month-cell {
+  aspect-ratio: 1;
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: var(--gray-bg);
+  color: var(--text-muted);
+  border: 1px solid transparent;
+  font-size: 11px;
+}
+.month-cell.empty { background: transparent; }
+.month-cell .date-num { font-weight: 700; font-size: 12px; line-height: 1.1; }
+.month-cell .prog-day { font-size: 8.5px; opacity: .85; line-height: 1.1; }
+.month-cell.workout { background: var(--green-bg); color: var(--green); }
+.month-cell.rest { background: var(--orange-bg); color: var(--orange); }
+.month-cell.sick { background: var(--red-bg); color: var(--red); }
+.month-cell.missed { background: var(--gray-bg); color: var(--gray); }
+.month-cell.today-real { border-color: var(--accent); }
+.month-cell.clickable { cursor: pointer; }
+
+.chart-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.granularity-btns {
+  display: flex;
+  gap: 4px;
+  background: var(--surface-alt);
+  border-radius: 10px;
+  padding: 3px;
+}
+.granularity-btns button {
+  border: none;
+  background: transparent;
+  padding: 7px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.granularity-btns button.active {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+.chart-toolbar select {
+  flex: 1;
+  min-width: 140px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text);
+  font-size: 13.5px;
+}
+
+.chart-wrap {
+  overflow-x: auto;
+}
+.bar-chart {
+  width: 100%;
+  height: auto;
+  display: block;
+  overflow: visible;
+}
+.chart-empty {
+  color: var(--text-muted);
+  font-size: 13.5px;
+  text-align: center;
+  padding: 30px 0;
 }
 
 .toast {

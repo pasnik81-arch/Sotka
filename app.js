@@ -36,6 +36,10 @@
   var state = loadState();
   var activeTab = "today";
   var todayEditOpen = false;
+  var today0 = new Date();
+  var calendarViewMonth = { year: today0.getFullYear(), month: today0.getMonth() };
+  var reportGranularity = "day";
+  var reportExerciseFilter = null; // null = all exercises combined
 
   function loadState() {
     try {
@@ -43,9 +47,20 @@
       if (!raw) return defaultState();
       var parsed = JSON.parse(raw);
       var fresh = defaultState();
+      var settings = Object.assign({}, fresh.settings, parsed.settings || {});
+      // Migrate custom exercises saved before per-exercise cycles existed.
+      settings.customExercises = (settings.customExercises || []).map(function (e) {
+        return {
+          id: e.id,
+          name: e.name,
+          qty: e.qty,
+          followMain: e.followMain !== false,
+          ownCycles: e.ownCycles || 1
+        };
+      });
       return {
         startDate: parsed.startDate || null,
-        settings: Object.assign({}, fresh.settings, parsed.settings || {}),
+        settings: settings,
         days: parsed.days || {}
       };
     } catch (e) {
@@ -86,6 +101,13 @@
     return diffDays + 1; // day of click = day 1
   }
 
+  function dayNumberForDate(d) {
+    if (!state.startDate) return null;
+    var start = localMidnight(parseISODateLocal(state.startDate));
+    var target = localMidnight(d);
+    return Math.round((target - start) / DAY_MS) + 1;
+  }
+
   function fmtDate(iso) {
     if (!iso) return "";
     var d = parseISODateLocal(iso);
@@ -104,10 +126,26 @@
     return state.days[key];
   }
 
-  function buildExerciseSnapshot() {
-    return state.settings.baseExercises
-      .concat(state.settings.customExercises)
-      .map(function (e) { return { name: e.name, qty: e.qty }; });
+  function buildExerciseSnapshot(cyclesTotal) {
+    var base = state.settings.baseExercises.map(function (e) {
+      return { name: e.name, qty: e.qty };
+    });
+    var custom = state.settings.customExercises.map(function (e) {
+      var cycles = e.followMain === false ? (e.ownCycles || 1) : cyclesTotal;
+      cycles = Math.max(1, Math.min(cyclesTotal, cycles));
+      return { name: e.name, qty: e.qty, cycles: cycles };
+    });
+    return base.concat(custom);
+  }
+
+  // Effective number of cycles a given exercise (by its index in a workout's
+  // exercises snapshot) participates in. Base exercises always follow the
+  // day's total; custom exercises carry their own "cycles" field.
+  function cyclesForExerciseIndex(w, i) {
+    var baseCount = workoutBaseCount(w);
+    if (i < baseCount) return w.cyclesTotal;
+    var e = w.exercises[i];
+    return e && e.cycles != null ? e.cycles : w.cyclesTotal;
   }
 
   // ---------------------------------------------------------------------
@@ -186,7 +224,7 @@
         phase: "active",
         restEndAt: null,
         baseCount: state.settings.baseExercises.length,
-        exercises: buildExerciseSnapshot(),
+        exercises: buildExerciseSnapshot(state.settings.cyclesPerDay),
         completedAt: null
       };
     } else {
@@ -240,6 +278,12 @@
 
   function workoutBaseCount(w) {
     return w.baseCount || BASE_EXERCISE_COUNT;
+  }
+
+  function normalizeCustomForEditor(customExercises) {
+    return customExercises.map(function (e) {
+      return { name: e.name, qty: e.qty, follows: e.followMain !== false, own: e.ownCycles || 1 };
+    });
   }
 
   // Ticks frequently regardless of active tab, so the rest timer keeps
@@ -350,10 +394,11 @@
           '<button class="link-btn" data-action="toggle-today-edit">✎ Изменить план на сегодня</button>';
       } else {
         html +=
-          renderExerciseEditor(state.settings.baseExercises, state.settings.customExercises, state.settings.cyclesPerDay, {
+          renderExerciseEditor(state.settings.baseExercises, normalizeCustomForEditor(state.settings.customExercises), state.settings.cyclesPerDay, {
             cyclesAction: "cycles-input", baseAction: "base-qty", customAction: "custom-qty",
-            removeAction: "remove-custom", addAction: "add-custom",
-            addNameId: "newExName", addQtyId: "newExQty", cyclesMin: 1, cyclesMax: 5
+            removeAction: "remove-custom", addAction: "add-custom", followAction: "custom-follow",
+            ownCyclesAction: "custom-owncycles", selectAllAction: "select-all-follow",
+            addNameId: "newExName", addQtyId: "newExQty", addTypeId: "newExType", cyclesMin: 1, cyclesMax: 5
           }) +
           '<button class="link-btn" data-action="toggle-today-edit">Готово</button>';
       }
@@ -385,12 +430,16 @@
       var isLast = w.currentCycle >= w.cyclesTotal;
 
       if (todayEditOpen) {
+        var customForEditor = w.exercises.slice(baseCount).map(function (e) {
+          return { name: e.name, qty: e.qty, follows: e.cycles >= w.cyclesTotal, own: e.cycles };
+        });
         html +=
           '<span class="cycle-label">Цикл ' + w.currentCycle + " из " + w.cyclesTotal + "</span>" +
-          renderExerciseEditor(w.exercises.slice(0, baseCount), w.exercises.slice(baseCount), w.cyclesTotal, {
+          renderExerciseEditor(w.exercises.slice(0, baseCount), customForEditor, w.cyclesTotal, {
             cyclesAction: "wo-cycles", baseAction: "wo-base-qty", customAction: "wo-custom-qty",
-            removeAction: "wo-remove-custom", addAction: "wo-add-custom",
-            addNameId: "woNewExName", addQtyId: "woNewExQty", cyclesMin: w.currentCycle, cyclesMax: 5
+            removeAction: "wo-remove-custom", addAction: "wo-add-custom", followAction: "wo-custom-follow",
+            ownCyclesAction: "wo-custom-owncycles", selectAllAction: "wo-select-all-follow",
+            addNameId: "woNewExName", addQtyId: "woNewExQty", addTypeId: "woNewExType", cyclesMin: w.currentCycle, cyclesMax: 5
           }) +
           '<button class="link-btn" data-action="toggle-today-edit">Готово</button>' +
           "</div>";
@@ -398,9 +447,10 @@
       }
 
       if (w.phase === "active") {
+        var cycleExercises = w.exercises.filter(function (e, i) { return cyclesForExerciseIndex(w, i) >= w.currentCycle; });
         html +=
           '<span class="cycle-label">Цикл ' + w.currentCycle + " из " + w.cyclesTotal + "</span>" +
-          renderExerciseList(w.exercises) +
+          renderExerciseList(cycleExercises) +
           '<button class="btn btn-workout" data-action="complete-cycle">Цикл завершён ✅</button>' +
           '<button class="link-btn" data-action="toggle-today-edit">✎ Изменить план тренировки</button>' +
           "</div>";
@@ -421,7 +471,7 @@
     }
 
     // done
-    var totalReps = w.exercises.reduce(function (s, e) { return s + e.qty; }, 0) * w.cyclesTotal;
+    var totalReps = repsForDay(day, null);
     html +=
       '<div class="status-banner workout">💪 Тренировка дня ' + dayNum + " завершена! Все " + w.cyclesTotal + " цикл(а/ов) выполнены</div>" +
       renderExerciseList(w.exercises) +
@@ -432,7 +482,7 @@
   }
 
   function renderExercisePreview() {
-    return renderExerciseList(buildExerciseSnapshot()) +
+    return renderExerciseList(buildExerciseSnapshot(state.settings.cyclesPerDay)) +
       "<p>Циклов сегодня: <strong>" + state.settings.cyclesPerDay + "</strong></p>";
   }
 
@@ -449,6 +499,9 @@
   // Shared editor markup used both by Settings (edits the default template)
   // and by the Today tab (edits either the default template before a day is
   // started, or the in-progress day's own snapshot once a workout began).
+  // customList items are normalized as { name, qty, follows, own }, where
+  // follows=true means "runs in every one of the day's cycles" and own is
+  // only shown/used when follows=false.
   function renderExerciseEditor(baseList, customList, cyclesValue, actions) {
     var cyclesMin = actions.cyclesMin || 1;
     var cyclesMax = actions.cyclesMax || 5;
@@ -467,6 +520,12 @@
         '<span class="name">' + esc(e.name) + "</span>" +
         '<input type="number" min="1" max="999" value="' + e.qty + '" data-action="' + actions.customAction + '" data-index="' + i + '">' +
         '<button class="remove-btn" data-action="' + actions.removeAction + '" data-index="' + i + '">✕</button>' +
+        "</div>" +
+        '<div class="cycles-sub-row">' +
+        '<label><input type="checkbox" ' + (e.follows ? "checked" : "") + ' data-action="' + actions.followAction + '" data-index="' + i + '"> во всех циклах (' + cyclesValue + ')</label>' +
+        (!e.follows
+          ? '<span class="own-cycles-field">своих циклов: <input type="number" min="1" max="' + cyclesValue + '" value="' + e.own + '" data-action="' + actions.ownCyclesAction + '" data-index="' + i + '"></span>'
+          : "") +
         "</div>"
       );
     }).join("");
@@ -480,11 +539,22 @@
       baseRows +
       '<hr class="sep">' +
       '<div class="section-title">Дополнительные упражнения</div>' +
+      (customList.length
+        ? '<button class="btn btn-secondary btn-sm" data-action="' + actions.selectAllAction + '">Выбрать все — по общим циклам</button>'
+        : "") +
       (customRows || '<p class="empty-hint">Пока не добавлены</p>') +
       customRows +
+      '<div class="custom-add-row-wrap">' +
+      '<select id="' + actions.addTypeId + '" data-action="toggle-custom-name" data-target="' + actions.addNameId + '">' +
+      '<option value="Подтягивания">Подтягивания</option>' +
+      '<option value="Приседания">Приседания</option>' +
+      '<option value="Отжимания">Отжимания</option>' +
+      '<option value="__custom__">Другое…</option>' +
+      "</select>" +
+      '<input type="text" id="' + actions.addNameId + '" placeholder="Своё упражнение" hidden>' +
       '<div class="custom-add-row">' +
-      '<input type="text" id="' + actions.addNameId + '" placeholder="Название упражнения">' +
       '<input type="number" id="' + actions.addQtyId + '" placeholder="Кол-во" min="1" value="10">' +
+      "</div>" +
       "</div>" +
       '<button class="btn btn-secondary" style="margin-top:10px" data-action="' + actions.addAction + '">Добавить упражнение</button>'
     );
@@ -533,6 +603,24 @@
     return Math.max(0, w.currentCycle - 1); // phase === 'active'
   }
 
+  // Reps actually performed for one day, optionally filtered to a single
+  // exercise name. Accounts for each exercise's own cycle count, so a
+  // custom exercise set to fewer cycles than the day's total isn't
+  // over-counted.
+  function repsForDay(day, exerciseFilter) {
+    if (!day || day.status !== "workout" || !day.workout) return 0;
+    var w = day.workout;
+    var cyclesDone = cyclesDoneForDay(day);
+    if (cyclesDone <= 0) return 0;
+    var total = 0;
+    w.exercises.forEach(function (e, i) {
+      if (exerciseFilter && e.name !== exerciseFilter) return;
+      var participated = Math.min(cyclesDone, cyclesForExerciseIndex(w, i));
+      total += e.qty * participated;
+    });
+    return total;
+  }
+
   function computeExerciseTotals() {
     var totals = {};
     var order = [];
@@ -541,12 +629,153 @@
       if (!day || day.status !== "workout" || !day.workout) continue;
       var cyclesDone = cyclesDoneForDay(day);
       if (cyclesDone <= 0) continue;
-      day.workout.exercises.forEach(function (e) {
+      day.workout.exercises.forEach(function (e, i) {
+        var participated = Math.min(cyclesDone, cyclesForExerciseIndex(day.workout, i));
         if (!(e.name in totals)) { totals[e.name] = 0; order.push(e.name); }
-        totals[e.name] += e.qty * cyclesDone;
+        totals[e.name] += e.qty * participated;
       });
     }
     return order.map(function (name) { return { name: name, reps: totals[name] }; });
+  }
+
+  function niceCeil(v) {
+    if (v <= 0) return 1;
+    var exp = Math.floor(Math.log10(v));
+    var base = Math.pow(10, exp);
+    var n = v / base;
+    var nice = n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10;
+    return nice * base;
+  }
+
+  function roundedTopBarPath(x, y, w, h, r) {
+    r = Math.min(r, w / 2, h);
+    if (r <= 0) {
+      return "M" + x + "," + (y + h) + " L" + x + "," + y + " L" + (x + w) + "," + y + " L" + (x + w) + "," + (y + h) + " Z";
+    }
+    return (
+      "M" + x + "," + (y + h) +
+      " L" + x + "," + (y + r) +
+      " Q" + x + "," + y + " " + (x + r) + "," + y +
+      " L" + (x + w - r) + "," + y +
+      " Q" + (x + w) + "," + y + " " + (x + w) + "," + (y + r) +
+      " L" + (x + w) + "," + (y + h) + " Z"
+    );
+  }
+
+  function bucketsForGranularity(gran) {
+    var dayNum = computeDayNumber();
+    var maxDay = Math.min(dayNum || 0, TOTAL_DAYS);
+    if (maxDay <= 0) return [];
+    var buckets = [];
+    if (gran === "week") {
+      var totalWeeks = Math.ceil(maxDay / 7);
+      var startWeek = Math.max(1, totalWeeks - 7);
+      for (var w = startWeek; w <= totalWeeks; w++) {
+        buckets.push({ label: "Н" + w, dayStart: (w - 1) * 7 + 1, dayEnd: Math.min(w * 7, maxDay) });
+      }
+    } else if (gran === "month") {
+      var totalMonths = Math.ceil(maxDay / 30);
+      for (var mo = 1; mo <= totalMonths; mo++) {
+        buckets.push({ label: "М" + mo, dayStart: (mo - 1) * 30 + 1, dayEnd: Math.min(mo * 30, maxDay) });
+      }
+    } else {
+      var startDay = Math.max(1, maxDay - 13);
+      for (var d = startDay; d <= maxDay; d++) buckets.push({ label: String(d), dayStart: d, dayEnd: d });
+    }
+    return buckets;
+  }
+
+  function bucketValue(bucket, exerciseFilter) {
+    var sum = 0;
+    for (var d = bucket.dayStart; d <= bucket.dayEnd; d++) {
+      sum += repsForDay(state.days[String(d)], exerciseFilter);
+    }
+    return sum;
+  }
+
+  function allKnownExerciseNames() {
+    var names = ["Подтягивания", "Приседания", "Отжимания"];
+    var seen = {};
+    names.forEach(function (n) { seen[n] = true; });
+    computeExerciseTotals().forEach(function (t) {
+      if (!seen[t.name]) { seen[t.name] = true; names.push(t.name); }
+    });
+    state.settings.customExercises.forEach(function (e) {
+      if (!seen[e.name]) { seen[e.name] = true; names.push(e.name); }
+    });
+    return names;
+  }
+
+  function renderBarChartSVG(buckets, values, ariaLabel) {
+    var barSlot = 32, barWidth = 22, baselineY = 130, plotTop = 14, H = 158, plotLeft = 26;
+    var W = plotLeft + Math.max(buckets.length * barSlot, 220);
+    var maxVal = Math.max.apply(null, values.concat([1]));
+    var niceMax = niceCeil(maxVal);
+    var plotHeight = baselineY - plotTop;
+    var scale = plotHeight / niceMax;
+
+    var svg = '<svg class="bar-chart" viewBox="0 0 ' + W + " " + H + '" preserveAspectRatio="xMinYMid meet" role="img" aria-label="' + esc(ariaLabel) + '">';
+
+    [0, 0.5, 1].forEach(function (frac) {
+      var y = baselineY - frac * plotHeight;
+      var val = Math.round(niceMax * frac);
+      svg += '<line x1="' + plotLeft + '" y1="' + y + '" x2="' + W + '" y2="' + y + '" stroke="var(--border)" stroke-width="1"></line>';
+      svg += '<text x="0" y="' + (y - 3) + '" font-size="9" fill="var(--text-muted)">' + val + "</text>";
+    });
+
+    buckets.forEach(function (b, i) {
+      var v = values[i];
+      var h = Math.round(v * scale);
+      var x = plotLeft + i * barSlot + (barSlot - barWidth) / 2;
+      var y = baselineY - h;
+      if (h > 0) {
+        svg += '<path d="' + roundedTopBarPath(x, y, barWidth, h, 4) + '" fill="var(--accent)"><title>' + esc(b.label) + ": " + v + "</title></path>";
+        svg += '<text x="' + (x + barWidth / 2) + '" y="' + (y - 4) + '" font-size="9" text-anchor="middle" fill="var(--text-muted)">' + v + "</text>";
+      }
+      svg += '<text x="' + (x + barWidth / 2) + '" y="' + (baselineY + 12) + '" font-size="9" text-anchor="middle" fill="var(--text-muted)">' + esc(b.label) + "</text>";
+    });
+
+    svg += '<line x1="' + plotLeft + '" y1="' + baselineY + '" x2="' + W + '" y2="' + baselineY + '" stroke="var(--border)" stroke-width="1"></line>';
+    svg += "</svg>";
+    return svg;
+  }
+
+  function renderReportChart() {
+    var buckets = bucketsForGranularity(reportGranularity);
+    var granLabels = { day: "по дням", week: "по неделям", month: "по месяцам" };
+    var exerciseLabel = reportExerciseFilter || "Всего повторений";
+    var title = exerciseLabel + " — " + granLabels[reportGranularity];
+
+    var names = allKnownExerciseNames();
+    var options = '<option value="__total__"' + (!reportExerciseFilter ? " selected" : "") + ">Все упражнения</option>" +
+      names.map(function (n) {
+        return '<option value="' + esc(n) + '"' + (reportExerciseFilter === n ? " selected" : "") + ">" + esc(n) + "</option>";
+      }).join("");
+
+    var chartHtml;
+    if (!buckets.length) {
+      chartHtml = '<p class="chart-empty">Пока нет данных для графика.</p>';
+    } else {
+      var values = buckets.map(function (b) { return bucketValue(b, reportExerciseFilter); });
+      chartHtml = '<div class="chart-wrap">' + renderBarChartSVG(buckets, values, title) + "</div>";
+    }
+
+    return (
+      '<div class="card">' +
+      "<h2>Динамика</h2>" +
+      '<div class="chart-toolbar">' +
+      '<div class="granularity-btns">' +
+      ["day", "week", "month"].map(function (g) {
+        var labels = { day: "День", week: "Неделя", month: "Месяц" };
+        return '<button data-action="report-granularity" data-gran="' + g + '" class="' + (reportGranularity === g ? "active" : "") + '">' + labels[g] + "</button>";
+      }).join("") +
+      "</div>" +
+      '<select data-action="report-exercise">' + options + "</select>" +
+      "</div>" +
+      '<div class="section-title">' + esc(title) + "</div>" +
+      chartHtml +
+      "</div>"
+    );
   }
 
   function renderReport() {
@@ -572,6 +801,7 @@
 
     return (
       '<div class="card"><h2>Прогресс</h2>' + renderStatsBlock(stats) + "</div>" +
+      renderReportChart() +
       '<div class="card"><div class="section-title">Итого повторений по упражнениям</div>' + totalsHtml + "</div>" +
       '<div class="card"><div class="section-title">Дневник тренировок</div>' + logRows + "</div>"
     );
@@ -611,6 +841,64 @@
     return day.status;
   }
 
+  var MONTH_NAMES = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"];
+  var WEEKDAY_NAMES = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
+
+  function renderMonthCalendar() {
+    var y = calendarViewMonth.year, m = calendarViewMonth.month;
+    var dayNum = computeDayNumber();
+    var firstOfMonth = new Date(y, m, 1);
+    var leadingBlanks = (firstOfMonth.getDay() + 6) % 7; // Monday-first
+    var daysInMonth = new Date(y, m + 1, 0).getDate();
+    var realToday = todayISO();
+
+    var cells = "";
+    for (var b = 0; b < leadingBlanks; b++) cells += '<div class="month-cell empty"></div>';
+    for (var d = 1; d <= daysInMonth; d++) {
+      var cellDate = new Date(y, m, d);
+      var progDay = dayNumberForDate(cellDate);
+      var isRealToday = todayISOFor(cellDate) === realToday;
+      var cls = "month-cell";
+      var progLabel = "";
+      var clickable = false;
+
+      if (progDay !== null && progDay >= 1 && progDay <= TOTAL_DAYS) {
+        progLabel = String(progDay);
+        var statusWord = dayCellClass(progDay, dayNum).split(" ")[0]; // workout/rest/sick/missed/today/in-progress/future
+        cls += " " + statusWord;
+        if (progDay <= dayNum) clickable = true;
+      }
+      if (isRealToday) cls += " today-real";
+      if (clickable) cls += " clickable";
+
+      cells +=
+        '<div class="' + cls + '"' + (clickable ? ' data-action="open-day" data-day="' + progDay + '"' : "") + '>' +
+        '<span class="date-num">' + d + "</span>" +
+        (progLabel ? '<span class="prog-day">д.' + progLabel + "</span>" : "") +
+        "</div>";
+    }
+
+    var weekdayHeader = WEEKDAY_NAMES.map(function (w) { return '<div class="month-weekday">' + w + "</div>"; }).join("");
+
+    return (
+      '<div class="card">' +
+      '<div class="cal-nav">' +
+      '<button data-action="cal-prev-month">‹</button>' +
+      '<span class="cal-month-label">' + MONTH_NAMES[m] + " " + y + "</span>" +
+      '<button data-action="cal-next-month">›</button>' +
+      "</div>" +
+      '<div class="month-grid">' + weekdayHeader + cells + "</div>" +
+      "</div>"
+    );
+  }
+
+  function todayISOFor(d) {
+    var y = d.getFullYear();
+    var mo = String(d.getMonth() + 1).padStart(2, "0");
+    var da = String(d.getDate()).padStart(2, "0");
+    return y + "-" + mo + "-" + da;
+  }
+
   function renderCalendar() {
     if (!state.startDate) {
       return '<div class="card"><p class="empty-hint">Программа ещё не начата. Перейдите на вкладку «Сегодня», чтобы начать.</p></div>';
@@ -623,8 +911,9 @@
     }
     var stats = computeStats();
     return (
+      renderMonthCalendar() +
       '<div class="card">' +
-      "<h2>Календарь 100 дней</h2>" +
+      "<h2>Обзор 100 дней</h2>" +
       '<div class="calendar-grid">' + cells + "</div>" +
       '<div class="legend">' +
       legendItem("var(--green-bg)", "var(--green)", "Тренировка") +
@@ -684,10 +973,11 @@
       '<div class="card">' +
       "<h2>Настройки по умолчанию</h2>" +
       "<p>Этот шаблон используется для ещё не начатых дней. Чтобы изменить план уже начатой сегодняшней тренировки, зайдите на вкладку «Сегодня» — там есть своя кнопка «Изменить план».</p>" +
-      renderExerciseEditor(s.baseExercises, s.customExercises, s.cyclesPerDay, {
+      renderExerciseEditor(s.baseExercises, normalizeCustomForEditor(s.customExercises), s.cyclesPerDay, {
         cyclesAction: "cycles-input", baseAction: "base-qty", customAction: "custom-qty",
-        removeAction: "remove-custom", addAction: "add-custom",
-        addNameId: "newExName", addQtyId: "newExQty", cyclesMin: 1, cyclesMax: 5
+        removeAction: "remove-custom", addAction: "add-custom", followAction: "custom-follow",
+        ownCyclesAction: "custom-owncycles", selectAllAction: "select-all-follow",
+        addNameId: "newExName", addQtyId: "newExQty", addTypeId: "newExType", cyclesMin: 1, cyclesMax: 5
       }) +
       '<hr class="sep">' +
       '<button class="btn btn-danger" data-action="reset-program">Сбросить всю программу и начать заново</button>' +
@@ -720,6 +1010,18 @@
     else if (action === "reset-today") resetTodayStatus(dayNum);
     else if (action === "reset-program") resetProgram();
     else if (action === "open-day") openDayModal(Number(el.dataset.day));
+    else if (action === "cal-prev-month") {
+      calendarViewMonth.month -= 1;
+      if (calendarViewMonth.month < 0) { calendarViewMonth.month = 11; calendarViewMonth.year -= 1; }
+      render();
+    } else if (action === "cal-next-month") {
+      calendarViewMonth.month += 1;
+      if (calendarViewMonth.month > 11) { calendarViewMonth.month = 0; calendarViewMonth.year += 1; }
+      render();
+    } else if (action === "report-granularity") {
+      reportGranularity = el.dataset.gran;
+      render();
+    }
     else if (action === "toggle-today-edit") {
       todayEditOpen = !todayEditOpen;
       render();
@@ -729,15 +1031,24 @@
       showToast("Удалено");
       render();
     } else if (action === "add-custom") {
+      var typeSelect = document.getElementById("newExType");
       var nameInput = document.getElementById("newExName");
       var qtyInput = document.getElementById("newExQty");
-      var name = nameInput.value.trim();
+      var name = typeSelect.value === "__custom__" ? nameInput.value.trim() : typeSelect.value;
       var qty = parseInt(qtyInput.value, 10);
       if (!name) { nameInput.focus(); return; }
       if (!qty || qty < 1) qty = 1;
-      state.settings.customExercises.push({ id: "c" + Date.now() + Math.random().toString(36).slice(2, 6), name: name, qty: qty });
+      state.settings.customExercises.push({
+        id: "c" + Date.now() + Math.random().toString(36).slice(2, 6),
+        name: name, qty: qty, followMain: true, ownCycles: 1
+      });
       saveState();
       showToast("Добавлено");
+      render();
+    } else if (action === "select-all-follow") {
+      state.settings.customExercises.forEach(function (e) { e.followMain = true; });
+      saveState();
+      showToast("Сохранено");
       render();
     } else if (action === "wo-remove-custom") {
       day = state.days[String(dayNum)];
@@ -749,15 +1060,26 @@
     } else if (action === "wo-add-custom") {
       day = state.days[String(dayNum)];
       if (!day || !day.workout) return;
+      var woTypeSelect = document.getElementById("woNewExType");
       var woNameInput = document.getElementById("woNewExName");
       var woQtyInput = document.getElementById("woNewExQty");
-      var woName = woNameInput.value.trim();
+      var woName = woTypeSelect.value === "__custom__" ? woNameInput.value.trim() : woTypeSelect.value;
       var woQty = parseInt(woQtyInput.value, 10);
       if (!woName) { woNameInput.focus(); return; }
       if (!woQty || woQty < 1) woQty = 1;
-      day.workout.exercises.push({ name: woName, qty: woQty });
+      day.workout.exercises.push({ name: woName, qty: woQty, cycles: day.workout.cyclesTotal });
       saveState();
       showToast("Добавлено");
+      render();
+    } else if (action === "wo-select-all-follow") {
+      day = state.days[String(dayNum)];
+      if (!day || !day.workout) return;
+      var baseCountSA = workoutBaseCount(day.workout);
+      day.workout.exercises.forEach(function (e, i) {
+        if (i >= baseCountSA) e.cycles = day.workout.cyclesTotal;
+      });
+      saveState();
+      showToast("Сохранено");
       render();
     }
   });
@@ -768,7 +1090,10 @@
     var dayNum = computeDayNumber();
     var day, w;
 
-    if (action === "cycles-input") {
+    if (action === "report-exercise") {
+      reportExerciseFilter = el.value === "__total__" ? null : el.value;
+      render();
+    } else if (action === "cycles-input") {
       var v = Math.min(5, Math.max(1, parseInt(el.value, 10) || 1));
       state.settings.cyclesPerDay = v;
       saveState();
@@ -786,6 +1111,40 @@
       state.settings.customExercises[i2].qty = v2;
       saveState();
       showToast("Сохранено");
+    } else if (action === "custom-follow") {
+      var i5 = Number(el.dataset.index);
+      state.settings.customExercises[i5].followMain = el.checked;
+      saveState();
+      showToast("Сохранено");
+      render();
+    } else if (action === "custom-owncycles") {
+      var i6 = Number(el.dataset.index);
+      var v6 = Math.max(1, Math.min(state.settings.cyclesPerDay, parseInt(el.value, 10) || 1));
+      state.settings.customExercises[i6].ownCycles = v6;
+      saveState();
+      showToast("Сохранено");
+    } else if (action === "toggle-custom-name") {
+      var targetInput = document.getElementById(el.dataset.target);
+      if (el.value === "__custom__") { targetInput.hidden = false; targetInput.focus(); }
+      else { targetInput.hidden = true; targetInput.value = ""; }
+    } else if (action === "wo-custom-follow") {
+      day = state.days[String(dayNum)];
+      if (!day || !day.workout) return;
+      w = day.workout;
+      var i7 = workoutBaseCount(w) + Number(el.dataset.index);
+      w.exercises[i7].cycles = el.checked ? w.cyclesTotal : 1;
+      saveState();
+      showToast("Сохранено");
+      render();
+    } else if (action === "wo-custom-owncycles") {
+      day = state.days[String(dayNum)];
+      if (!day || !day.workout) return;
+      w = day.workout;
+      var i8 = workoutBaseCount(w) + Number(el.dataset.index);
+      var v8 = Math.max(1, Math.min(w.cyclesTotal, parseInt(el.value, 10) || 1));
+      w.exercises[i8].cycles = v8;
+      saveState();
+      showToast("Сохранено");
     } else if (action === "wo-cycles") {
       day = state.days[String(dayNum)];
       if (!day || !day.workout) return;
@@ -793,6 +1152,10 @@
       var minC = w.currentCycle;
       var vC = Math.min(5, Math.max(minC, parseInt(el.value, 10) || minC));
       w.cyclesTotal = vC;
+      var baseCountC = workoutBaseCount(w);
+      w.exercises.forEach(function (e, i) {
+        if (i >= baseCountC && e.cycles > vC) e.cycles = vC;
+      });
       saveState();
       showToast("Сохранено");
       render();
